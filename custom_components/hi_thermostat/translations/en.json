@@ -131,6 +131,15 @@
       "maximum": {
         "name": "Highest setting"
       }
+    },
+    "climate": {
+      "thermostat": {
+        "state": {
+          "off": "Off",
+          "heat": "On",
+          "auto": "Schedule"
+        }
+      }
     }
   },
   "exceptions": {

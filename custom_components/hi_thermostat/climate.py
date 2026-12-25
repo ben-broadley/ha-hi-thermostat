@@ -35,6 +35,7 @@ class HiThermostatClimate(HiThermostatEntity, ClimateEntity):
     """The thermostat's power, mode and zone 1 temperature."""
 
     _attr_name = None
+    _attr_translation_key = "thermostat"
     _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_target_temperature_step = 0.5
     _attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT, HVACMode.AUTO]
