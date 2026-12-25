@@ -37,14 +37,13 @@ PERIOD = vol.Schema(
 
 def _coordinator(hass: HomeAssistant, call: ServiceCall) -> HiThermostatCoordinator:
     device = dr.async_get(hass).async_get(call.data[ATTR_DEVICE_ID])
-    for entry_id in device.config_entries if device else ():
-        entry = hass.config_entries.async_get_entry(entry_id)
-        if entry and entry.domain == DOMAIN and entry.state is ConfigEntryState.LOADED:
-            coordinator: HiThermostatCoordinator = entry.runtime_data
-            if call.data["zone"] <= coordinator.settings.zones:
-                return coordinator
-            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_zone_2")
-    raise ServiceValidationError(translation_domain=DOMAIN, translation_key="unknown_device")
+    entry = hass.config_entries.async_get_entry(device.config_entry_id) if device else None
+    if not entry or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="unknown_device")
+    coordinator: HiThermostatCoordinator = entry.runtime_data
+    if call.data["zone"] > coordinator.settings.zones:
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_zone_2")
+    return coordinator
 
 
 def _names(count: int) -> tuple[str, ...]:
