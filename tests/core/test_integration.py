@@ -122,9 +122,10 @@ async def test_refusal_and_silence(hass, unit):
         await act(hass, "climate", "turn_on", CLIMATE)
     unit.refuse, unit.silent = False, True
     with patch.object(protocol.asyncio, "timeout", lambda _, t=protocol.asyncio.timeout: t(0.2)):
-        await entry.runtime_data.async_refresh()
-    await hass.async_block_till_done()
-    assert hass.states.get(CLIMATE).state == "unavailable"
+        for expected in ("off", "off", "unavailable"):  # short dropouts are ridden out
+            await entry.runtime_data.async_refresh()
+            await hass.async_block_till_done()
+            assert hass.states.get(CLIMATE).state == expected
     unit.silent = False
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()

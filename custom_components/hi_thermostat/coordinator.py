@@ -27,6 +27,9 @@ from .protocol import (
 
 _LOGGER = logging.getLogger(__name__)
 
+RETRY_DELAY = 1
+MISSED_UPDATES_ALLOWED = 2  # the Wi-Fi drops out now and then
+
 type HiThermostatEntry = ConfigEntry[HiThermostatCoordinator]
 
 
@@ -56,28 +59,52 @@ class HiThermostatCoordinator(DataUpdateCoordinator[Data]):
         )
         self.host: str = entry.data[CONF_HOST]
         self._lock = asyncio.Lock()
+        self._missed = 0
 
     @property
     def settings(self) -> Settings:
         """Return the thermostat's settings."""
         return self.data.settings
 
-    async def _async_update_data(self) -> Data:
+    async def _run[T](
+        self, action: Callable[[Session], Awaitable[T]], limit: float = SESSION_LIMIT
+    ) -> T:
+        """Run an action on the thermostat, trying short ones again on a new connection."""
+        attempts = 1 if limit > SESSION_LIMIT else 2
         async with self._lock:
-            try:
-                async with connect(self.host) as session:
-                    settings = await session.settings()
-                    latest = await session.status()
-                    await self._check_clock(session, latest)
-                    zones = dict(self.data.zones) if self.data else {}
-                    zones[latest.zone] = latest
-                    if len(zones) < settings.zones:
-                        zones |= await self._other_zone(session, latest)
-            except ThermostatError as err:
-                raise UpdateFailed(translation_domain=DOMAIN, translation_key="no_answer") from err
+            while True:
+                attempts -= 1
+                try:
+                    async with connect(self.host, limit=limit) as session:
+                        return await action(session)
+                except ThermostatError:
+                    if not attempts:
+                        raise
+                await asyncio.sleep(RETRY_DELAY)
+
+    async def _async_update_data(self) -> Data:
+        try:
+            settings, latest, zones = await self._run(self._read)
+        except ThermostatError as err:
+            self._missed += 1
+            if self.data and self._missed <= MISSED_UPDATES_ALLOWED:
+                _LOGGER.debug("%s missed an update: %s", self.name, err)
+                return self.data
+            raise UpdateFailed(translation_domain=DOMAIN, translation_key="no_answer") from err
+        self._missed = 0
         if settings.fahrenheit:
             raise UpdateFailed(translation_domain=DOMAIN, translation_key="fahrenheit")
         return Data(latest, settings, zones)
+
+    async def _read(self, session: Session) -> tuple[Settings, Status, dict[int, Status]]:
+        settings = await session.settings()
+        latest = await session.status()
+        await self._check_clock(session, latest)
+        zones = dict(self.data.zones) if self.data else {}
+        zones[latest.zone] = latest
+        if len(zones) < settings.zones:
+            zones |= await self._other_zone(session, latest)
+        return settings, latest, zones
 
     async def _other_zone(self, session: Session, shown: Status) -> dict[int, Status]:
         other = 3 - shown.zone
@@ -107,38 +134,38 @@ class HiThermostatCoordinator(DataUpdateCoordinator[Data]):
         limit: float = SESSION_LIMIT,
     ) -> T:
         """Run an action on one zone, put the wall panel back, and refresh."""
-        async with self._lock:
+
+        async def run(session: Session) -> tuple[T, Status, Status]:
+            before = await session.status()
+            switch = self.settings.zones > 1 and before.zone != zone
+            if switch:
+                await session.select_zone(zone)
             try:
-                async with connect(self.host, limit=limit) as session:
-                    before = await session.status()
-                    switch = self.settings.zones > 1 and before.zone != zone
-                    if switch:
-                        await session.select_zone(zone)
-                    try:
-                        result = await action(session)
-                        changed = await session.status()
-                    finally:
-                        if switch:
-                            await session.select_zone(before.zone)
-                    latest = await session.status()
-            except ThermostatError as err:
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN, translation_key="command_failed"
-                ) from err
+                result = await action(session)
+                changed = await session.status()
+            finally:
+                if switch:
+                    await session.select_zone(before.zone)
+            return result, changed, await session.status()
+
+        try:
+            result, changed, latest = await self._run(run, limit)
+        except ThermostatError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="command_failed"
+            ) from err
         zones = {**self.data.zones, zone: changed, latest.zone: latest}
         self.async_set_updated_data(Data(latest, self.settings, zones))
         return result
 
     async def async_change_setting(self, setting: Setting, value: int) -> None:
         """Change one setting of the thermostat."""
-        async with self._lock:
-            try:
-                async with connect(self.host) as session:
-                    settings = await session.change_setting(setting, value)
-            except ThermostatError as err:
-                raise HomeAssistantError(
-                    translation_domain=DOMAIN, translation_key="command_failed"
-                ) from err
+        try:
+            settings = await self._run(lambda session: session.change_setting(setting, value))
+        except ThermostatError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="command_failed"
+            ) from err
         self.async_set_updated_data(replace(self.data, settings=settings))
 
     async def async_set_clock(self) -> None:
