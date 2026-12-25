@@ -14,7 +14,9 @@ Unofficial. Needs Home Assistant 2026.12 or newer.
 | Zone 2 switch and mode | On two-zone models: a plain on/off output, such as a towel rail |
 | Heating sensors | Whether each zone's output is on now |
 | Floor temperature | As the thermostat reports it |
-| Get / Set schedule | Actions that read and change the weekly schedule of either zone |
+| Schedule card | Edits the weekly schedule of either zone, on any dashboard |
+| Get / Set schedule | The same as actions, for automations |
+| Settings | The app's settings for your model: sensor used, floor limit, corrections, frost protection, key lock and so on |
 
 - **Both zones share one power switch.** Turning the thermostat on for zone 2 can
   also start zone 1. Turning zone 2 on is refused while the power is off, so the
@@ -24,6 +26,24 @@ Unofficial. Needs Home Assistant 2026.12 or newer.
   turn that off in the options.
 - The thermostat only reports the zone on its wall panel. A change to the other
   zone made in the app or on the panel shows up when that zone is next displayed.
+
+- **Schedules live in the thermostat**, so they keep running without Home Assistant
+  and match the phone app. A day has four steps: wake, leave, return and sleep.
+  With the 5+2 layout, Monday to Friday share one schedule and the weekend another.
+- **Saving a schedule takes 10 to 30 seconds**, sometimes longer. The thermostats lose
+  most long messages, so it is sent again until the thermostat confirms it.
+- Factory reset and Fahrenheit are left to the phone app.
+
+## Schedule card
+
+It is loaded for you. Add it to a dashboard:
+
+```yaml
+type: custom:hi-thermostat-schedule-card
+entity: climate.bathroom
+zone: 1 # or 2
+name: Floor # optional
+```
 
 ## Install
 

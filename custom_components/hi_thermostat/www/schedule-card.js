@@ -26,7 +26,9 @@ const STYLE = `
   button { font: inherit; color: inherit; border: 0; cursor: pointer; border-radius: 12px; min-height: 40px;
     padding: 0 12px; background: color-mix(in srgb, var(--primary-text-color) 7%, transparent); }
   button:focus-visible, input:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 1px; }
-  button[aria-pressed="true"] { color: var(--c); background: color-mix(in srgb, var(--c) 20%, transparent); }
+  button[aria-pressed="true"] { background: color-mix(in srgb, var(--deep-orange-color) 35%, transparent); }
+  .days button[aria-pressed="true"] { font-weight: 500;
+    background: color-mix(in srgb, var(--primary-color) 45%, transparent); }
   button.main { background: var(--primary-color); color: var(--text-primary-color); }
   button:disabled { opacity: .45; cursor: default; }
   .days, .foot { display: flex; gap: 6px; }
