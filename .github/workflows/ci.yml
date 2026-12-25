@@ -25,7 +25,7 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest
-      - run: pip install homeassistant==2026.12.3
+      - run: pip install homeassistant==2026.12.3 habluetooth==7.2.1
       - run: python tests/run_core.py
 
   hassfest:

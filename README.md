@@ -65,7 +65,7 @@ name: Floor # optional
 ```bash
 pip install -r requirements-test.txt
 ruff check . && pytest
-pip install homeassistant==2026.12.3 && python tests/run_core.py
+pip install homeassistant==2026.12.3 habluetooth==7.2.1 && python tests/run_core.py
 ```
 
 ## Credits
