@@ -204,7 +204,18 @@ class HiThermostatScheduleCard extends HTMLElement {
         el("div", { className: "title" }, el("b", { textContent: name }), el("span", { textContent: mode }))),
     );
 
+    if (this._data && !this._open && !this._error) {
+      // Closed: just the day at a glance
+      card.append(this._bar(el, two));
+      card.firstChild.append(el("button", { textContent: "Edit", aria: { expanded: false, label: `Edit ${name}` },
+        onclick: redo(() => { this._open = true; }) }));
+      this.shadowRoot.replaceChildren(el("style", { textContent: STYLE }), card);
+      return;
+    }
+
     if (this._data) {
+      card.firstChild.append(el("button", { textContent: "Done", disabled: this._busy, aria: { expanded: true },
+        onclick: redo(() => { this._open = this._note = this._error = ""; this._choose(this._days); }) }));
       const groups = GROUPS[this._data.layout];
       card.append(el("div", { className: "days" }, ...groups.map((group) =>
         el("button", {
