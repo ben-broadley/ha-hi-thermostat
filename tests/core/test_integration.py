@@ -20,6 +20,7 @@ from ..fake import FakeThermostat
 DEVICE = protocol.Device("device-1", "02:00:00:00:00:01", "04020037")
 CLIMATE, SWITCH = "climate.bathroom", "switch.bathroom_zone_2"
 MODE = "select.bathroom_zone_2_mode"
+LAYOUT = "select.bathroom_schedule_layout"
 
 
 @pytest.fixture(autouse=True)
@@ -33,7 +34,8 @@ async def unit():
         real = protocol.connect
         port = fake.port
         with (
-            patch.object(coordinator, "connect", lambda host: real("127.0.0.1", port)),
+            patch.object(coordinator, "connect", lambda host, **kw: real("127.0.0.1", port, **kw)),
+            patch.object(protocol, "SCHEDULE_WAIT", 0.05),
             patch.object(config_flow, "connect", lambda host: real("127.0.0.1", port)),
             patch.object(config_flow, "identify", return_value=DEVICE),
         ):
@@ -107,7 +109,7 @@ async def test_panel_left_on_zone_2(hass, unit):
 
 
 async def test_one_zone(hass, unit):
-    unit.hardware = 1
+    unit.settings[12] = 1
     await add(hass)
     assert hass.states.get(CLIMATE) and not hass.states.get(SWITCH)
     assert not any(command[0] == protocol.ZONE for command in unit.commands)
@@ -154,20 +156,67 @@ async def test_schedule(hass, unit):
             return_response=response,
         )
 
-    week = await call("get_schedule", True, zone=2)
-    assert week["mon"][0] == {"time": "05:30", "on": True}
+    async def days(zone):
+        return (await call("get_schedule", True, zone=zone))["days"]
+
+    week = await days(2)
+    assert week["mon"][0] == {"period": "wake", "time": "05:30", "on": True}
+    assert week["sun"][1] == {"period": "leave", "time": "08:30", "on": False, "enabled": True}
+
     steps = [("06:00", True), ("07:00", False), ("18:00", True), ("20:00", False)]
     periods = [{"time": time, "on": on} for time, on in steps]
-    await call("set_schedule", zone=2, days=["mon"], periods=periods)
-    week = await call("get_schedule", True, zone=2)
-    assert week["mon"] == periods and week["tue"][0]["time"] == "05:30"
-    assert (await call("get_schedule", True, zone=1))["mon"][0]["temperature"] == 23
+    weekdays = ["mon", "tue", "wed", "thu", "fri"]
+    with pytest.raises(HomeAssistantError):  # 5+2: weekdays go together
+        await call("set_schedule", zone=2, days=["mon"], periods=periods)
+    await call("set_schedule", zone=2, days=weekdays, periods=periods)
+    week = await days(2)
+    assert [step["time"] for step in week["fri"]] == [time for time, _ in steps]
+    assert week["sat"][0]["time"] == "05:30"
+    assert (await days(1))["mon"][0]["temperature"] == 23
     assert unit.zone == 1
 
+    await act(hass, "select", "select_option", LAYOUT, option="seven_day")
+    skip = [dict(step) for step in periods]
+    skip[1]["enabled"] = skip[2]["enabled"] = False
+    await call("set_schedule", zone=2, days=["sun"], periods=skip)
+    week = await days(2)
+    assert [step.get("enabled") for step in week["sun"]] == [None, False, False, None]
+    assert week["sat"][1]["enabled"]
+
     hot = [{"time": f"0{hour}:00", "temperature": 90} for hour in range(1, 5)]
-    for zone, bad in ((2, periods[:3]), (2, periods[::-1]), (1, periods), (1, hot)):
+    bad = ((2, periods[:3]), (2, periods[::-1]), (1, periods), (1, hot), (2, skip))
+    for zone, wrong in bad:
         with pytest.raises(HomeAssistantError):
-            await call("set_schedule", zone=zone, days=["mon"], periods=bad)
+            await call("set_schedule", zone=zone, days=["mon"], periods=wrong)
+
+
+async def test_settings(hass, unit):
+    await add(hass)
+    limit, lowest = "number.bathroom_floor_temperature_limit", "number.bathroom_lowest_setting"
+    assert hass.states.get(limit).state == "40.0"
+    assert hass.states.get("select.bathroom_heats_by").state == "floor"
+    assert hass.states.get("switch.bathroom_key_lock").state == "off"
+    assert not hass.states.get("switch.bathroom_key_sound")  # not on this model
+
+    await act(hass, "number", "set_value", limit, value=30)
+    await act(hass, "number", "set_value", "number.bathroom_air_sensor_correction", value=-2)
+    await act(hass, "number", "set_value", lowest, value=10)
+    await act(hass, "switch", "turn_on", "switch.bathroom_key_lock")
+    await act(hass, "select", "select_option", "select.bathroom_heats_by", option="air")
+    assert unit.settings[:7].hex() == "000aec0001012c" and unit.settings[19] == 1
+    assert hass.states.get(limit).state == "30.0"
+    assert hass.states.get("number.bathroom_air_sensor_correction").state == "-2.0"
+    assert hass.states.get(CLIMATE).attributes["min_temp"] == 10
+
+    unit.commands.clear()
+    await act(hass, "button", "press", "button.bathroom_set_clock")
+    assert any(command[0] == protocol.CLOCK for command in unit.commands)
+
+
+async def test_fahrenheit_is_refused(hass, unit):
+    unit.settings[7] = 1
+    entry = await add(hass)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
 
 
 async def test_flows(hass, unit):

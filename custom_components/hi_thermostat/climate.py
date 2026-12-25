@@ -45,10 +45,18 @@ class HiThermostatClimate(HiThermostatEntity, ClimateEntity):
     )
 
     def __init__(self, coordinator: HiThermostatCoordinator) -> None:
-        """Take the limits from the thermostat."""
+        """Set up the thermostat."""
         super().__init__(coordinator, "climate")
-        self._attr_min_temp = coordinator.settings.minimum
-        self._attr_max_temp = coordinator.settings.maximum
+
+    @property
+    def min_temp(self) -> float:
+        """Return the lowest temperature the thermostat allows."""
+        return self.coordinator.settings.minimum
+
+    @property
+    def max_temp(self) -> float:
+        """Return the highest temperature the thermostat allows."""
+        return self.coordinator.settings.maximum
 
     @property
     def _zone(self) -> Status:

@@ -24,13 +24,21 @@ PASSCODE, PASSCODE_REPLY = 0x06, 0x07
 LOGIN, LOGIN_REPLY = 0x08, 0x09
 CONTROL, CONTROL_REPLY = 0x93, 0x94
 
-STATUS, SETTINGS, READ_SCHEDULE, WRITE_SCHEDULE = 0x00, 0x01, 0x02, 0x04
+STATUS, SETTINGS, READ_SCHEDULE, WRITE_SETTINGS, WRITE_SCHEDULE = 0x00, 0x01, 0x02, 0x03, 0x04
 POWER, MODE, CLOCK, TARGET, ZONE, CANCEL_OVERRIDE = 0x0A, 0x0C, 0x0D, 0x0E, 0x0F, 0x10
 
 TWO_ZONE_HARDWARE = (5, 6)
+HARDWARE = 12  # position in the settings
+SETTINGS_WRITTEN = 27  # the rest says which settings the model offers
 SKIPPED = 0x80
 DAYS = 7
 MAX_FRAME = 4096
+
+# A whole week is a long message: about 1 in 6 got through on real thermostats
+SCHEDULE_ATTEMPTS = 35
+SCHEDULE_WAIT = 2
+SESSION_LIMIT = 20
+SCHEDULE_LIMIT = 100
 
 
 class ThermostatError(Exception):
@@ -68,18 +76,70 @@ class Status:
 
 
 @dataclass(frozen=True, slots=True)
-class Settings:
-    """The settings the integration needs."""
+class Setting:
+    """Where one setting lives. The bit says whether this model offers it."""
 
-    hardware: int
-    minimum: float
-    maximum: float
-    fahrenheit: bool
+    offset: int
+    bit: int
+    size: int = 1
+
+
+SENSOR_USED = Setting(0, 0)
+DIFFERENTIAL = Setting(1, 1)
+AIR_CALIBRATION = Setting(2, 2)
+FLOOR_CALIBRATION = Setting(3, 3)
+READOUT = Setting(4, 4)
+FLOOR_LIMIT = Setting(5, 5, 2)
+UNIT = Setting(7, 6)
+FROST_PROTECTION = Setting(9, 8)
+SEVEN_DAY = Setting(10, 9)
+MINIMUM = Setting(13, 11, 2)
+MAXIMUM = Setting(15, 12, 2)
+KEY_LOCK = Setting(19, 15)
+KEY_SOUND = Setting(20, 16)
+PREHEAT = Setting(21, 17)
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    """The settings menu, kept as the bytes the thermostat sent."""
+
+    raw: bytes
+
+    def get(self, setting: Setting) -> int:
+        """Return a setting's raw value. Temperatures are x10."""
+        end = setting.offset + setting.size
+        return int.from_bytes(self.raw[setting.offset : end], signed=True)
+
+    def offers(self, setting: Setting) -> bool:
+        """Say whether the phone app would show this setting for this model."""
+        flags = self.raw[SETTINGS_WRITTEN:]
+        return bool(flags[setting.bit // 8] >> setting.bit % 8 & 1)
 
     @property
     def zones(self) -> int:
         """Return how many zones the hardware has."""
-        return 2 if self.hardware in TWO_ZONE_HARDWARE else 1
+        return 2 if self.raw[HARDWARE] in TWO_ZONE_HARDWARE else 1
+
+    @property
+    def minimum(self) -> float:
+        """Return the lowest temperature that can be set."""
+        return self.get(MINIMUM) / 10
+
+    @property
+    def maximum(self) -> float:
+        """Return the highest temperature that can be set."""
+        return self.get(MAXIMUM) / 10
+
+    @property
+    def fahrenheit(self) -> bool:
+        """Say whether it is set to Fahrenheit."""
+        return self.get(UNIT) != 0
+
+    @property
+    def seven_day(self) -> bool:
+        """Say whether each day has its own schedule, rather than 5+2."""
+        return self.get(SEVEN_DAY) != 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,14 +215,9 @@ def parse_status(data: bytes) -> Status:
 
 def parse_settings(data: bytes) -> Settings:
     """Parse the answer to a settings request."""
-    if len(data) < 18 or data[0] != SETTINGS:
+    if len(data) != 32 or data[0] != SETTINGS:
         raise ThermostatError(f"unexpected settings answer ({len(data)} bytes)")
-    return Settings(
-        hardware=data[13],
-        minimum=_signed(data[14], data[15]) / 10,
-        maximum=_signed(data[16], data[17]) / 10,
-        fahrenheit=data[8] != 0,
-    )
+    return Settings(data[1:])
 
 
 def parse_schedule(data: bytes) -> list[list[Period]]:
@@ -241,12 +296,21 @@ class Session:
         if not result or result[-1]:
             raise ThermostatError("the thermostat refused the connection")
 
-    async def request(self, data: bytes) -> bytes:
-        """Send one thermostat command and return the matching answer."""
+    async def request(self, data: bytes, attempts: int = 3, wait: float = 2.5) -> bytes:
+        """Send one thermostat command and return the matching answer.
+
+        The thermostat drops messages at random, long ones most of the time, so
+        they are sent again. That is safe: every command states a final value.
+        """
         self._sequence += 1
         head = struct.pack(">I", self._sequence)
-        async with asyncio.timeout(6):
-            answer = await self._exchange(CONTROL, head + b"\x05" + data, CONTROL_REPLY, head)
+        for attempt in range(attempts):
+            with contextlib.suppress(*([] if attempt == attempts - 1 else [TimeoutError])):
+                async with asyncio.timeout(wait):
+                    answer = await self._exchange(
+                        CONTROL, head + b"\x05" + data, CONTROL_REPLY, head
+                    )
+                break
         if len(answer) < 2 or answer[0] != 0x06 or answer[1] != data[0]:
             raise ThermostatError("unexpected answer")
         return answer[1:]
@@ -262,6 +326,17 @@ class Session:
     async def settings(self) -> Settings:
         """Read the settings."""
         return parse_settings(await self.request(bytes((SETTINGS, 0))))
+
+    async def change_setting(self, setting: Setting, value: int) -> Settings:
+        """Change one setting, leave the others as they are now, and check it."""
+        raw = bytearray((await self.settings()).raw[:SETTINGS_WRITTEN])
+        end = setting.offset + setting.size
+        raw[setting.offset : end] = value.to_bytes(setting.size, signed=True)
+        await self.request(bytes((WRITE_SETTINGS,)) + raw)
+        settings = await self.settings()
+        if settings.raw[:SETTINGS_WRITTEN] != raw:
+            raise ThermostatError("the thermostat did not keep the new setting")
+        return settings
 
     async def select_zone(self, zone: int) -> None:
         """Choose the zone that is shown and that commands apply to."""
@@ -295,17 +370,18 @@ class Session:
 
     async def set_schedule(self, week: list[list[Period]]) -> None:
         """Write the selected zone's week, then read it back to be sure."""
-        await self.request(build_schedule(week))
+        with contextlib.suppress(TimeoutError):
+            await self.request(build_schedule(week), SCHEDULE_ATTEMPTS, SCHEDULE_WAIT)
         if await self.schedule() != week:
             raise ThermostatError("the thermostat did not keep the new schedule")
 
 
 @contextlib.asynccontextmanager
-async def connect(host: str, port: int = TCP_PORT):
+async def connect(host: str, port: int = TCP_PORT, limit: float = SESSION_LIMIT):
     """Open a short session, so the app and wall panel are never locked out."""
     writer = None
     try:
-        async with asyncio.timeout(20):
+        async with asyncio.timeout(limit):
             async with asyncio.timeout(6):
                 reader, writer = await asyncio.open_connection(host, port)
                 session = Session(reader, writer)

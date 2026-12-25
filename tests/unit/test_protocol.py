@@ -6,7 +6,7 @@ import pytest
 
 from custom_components.hi_thermostat import protocol as p
 
-from ..fake import FakeThermostat
+from ..fake import SETTINGS, FakeThermostat
 
 
 def status(text):
@@ -34,10 +34,11 @@ def test_sensor_fault_and_below_zero():
 
 
 def test_settings():
-    two = "01020a00000101900000000001050032019002 1e000000010400003 27f9f0000"
-    got = p.parse_settings(bytes.fromhex(two.replace(" ", "")))
+    got = p.parse_settings(b"\x01" + bytes.fromhex(SETTINGS))
     assert (got.zones, got.minimum, got.maximum, got.fahrenheit) == (2, 5, 40, False)
-    assert p.Settings(1, 5, 40, False).zones == 1
+    assert (got.get(p.SENSOR_USED), got.get(p.DIFFERENTIAL), got.get(p.FLOOR_LIMIT)) == (2, 10, 400)
+    assert got.offers(p.KEY_LOCK) and got.offers(p.FROST_PROTECTION)
+    assert not got.offers(p.KEY_SOUND) and not got.offers(p.PREHEAT)
 
 
 def test_schedule_round_trip_with_skipped_period():
@@ -69,7 +70,8 @@ def test_discovery():
             p.parse_discovery(bad)
 
 
-async def test_session():
+async def test_session(monkeypatch):
+    monkeypatch.setattr(p, "SCHEDULE_WAIT", 0.05)
     async with FakeThermostat() as unit, p.connect("127.0.0.1", unit.port) as session:
         await session.set_clock(datetime(2026, 12, 27, 7, 29, 51))
         assert unit.commands[-1].hex() == "0d51290727001226"
@@ -80,7 +82,18 @@ async def test_session():
         week[1][0] = p.Period(6, 0, 1)
         await session.set_schedule(week)
         assert (await session.schedule())[1][0].hour == 6
+        assert unit.drop_long == 0  # it was sent again until it got through
+        unit.drop_long = 99
+        with pytest.raises(p.ThermostatError):
+            await session.set_schedule([[p.Period(1, 0, 0)] * 4] * 7)
+        unit.drop_long = 0
+        before = bytes(unit.settings)
+        settings = await session.change_setting(p.FLOOR_CALIBRATION, -20)
+        assert settings.get(p.FLOOR_CALIBRATION) == -20 and unit.settings[3] == 0xEC
+        assert unit.settings[:3] == before[:3] and unit.settings[4:] == before[4:]
         unit.refuse = True
+        with pytest.raises(p.ThermostatError):
+            await session.change_setting(p.KEY_LOCK, 1)
         with pytest.raises(p.ThermostatError):
             await session.set_power(True)
         with pytest.raises(p.ThermostatError):

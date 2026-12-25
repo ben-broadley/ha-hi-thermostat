@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Any
 
 import voluptuous as vol
@@ -15,9 +14,12 @@ from homeassistant.helpers import device_registry as dr
 
 from .const import DOMAIN
 from .coordinator import HiThermostatCoordinator
-from .protocol import Period, Session
+from .protocol import SCHEDULE_LIMIT, Period, Session, Settings
 
 WEEK = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
+WEEKDAYS = {"mon", "tue", "wed", "thu", "fri"}
+WEEKEND = {"sat", "sun"}
+PERIODS = ("wake", "leave", "return", "sleep")
 TARGET = {
     vol.Required(ATTR_DEVICE_ID): cv.string,
     vol.Required("zone", default=1): vol.All(vol.Coerce(int), vol.In((1, 2))),
@@ -27,6 +29,8 @@ PERIOD = vol.Schema(
         vol.Required("time"): cv.time,
         vol.Exclusive("temperature", "value"): vol.Coerce(float),
         vol.Exclusive("on", "value"): cv.boolean,
+        vol.Optional("enabled", default=True): cv.boolean,
+        vol.Optional("period"): cv.string,
     }
 )
 
@@ -43,17 +47,32 @@ def _coordinator(hass: HomeAssistant, call: ServiceCall) -> HiThermostatCoordina
     raise ServiceValidationError(translation_domain=DOMAIN, translation_key="unknown_device")
 
 
-def _describe(zone: int, step: Period) -> dict[str, Any]:
-    value = {"temperature": step.value / 10} if zone == 1 else {"on": bool(step.value)}
-    return {"time": f"{step.hour:02d}:{step.minute:02d}", **value}
+def _names(count: int) -> tuple[str, ...]:
+    return PERIODS if count == len(PERIODS) else tuple(f"period_{i + 1}" for i in range(count))
 
 
-def _day(call: ServiceCall, coordinator: HiThermostatCoordinator, current: list[Period]):
-    """Turn the caller's steps into one day of the same length."""
+def _can_skip(day: str, index: int) -> bool:
+    """Leave and return can be left out at the weekend, as in the phone app."""
+    return day in WEEKEND and index in (1, 2)
+
+
+def _describe(zone: int, day: str, steps: list[Period]) -> list[dict[str, Any]]:
+    return [
+        {
+            "period": name,
+            "time": f"{step.hour:02d}:{step.minute:02d}",
+            **({"temperature": step.value / 10} if zone == 1 else {"on": bool(step.value)}),
+            **({"enabled": not step.skipped} if _can_skip(day, index) else {}),
+        }
+        for index, (name, step) in enumerate(zip(_names(len(steps)), steps, strict=True))
+    ]
+
+
+def _day(call: ServiceCall, settings: Settings, day: str, current: list[Period]) -> list[Period]:
+    """Turn the caller's periods into one day."""
     zone, wanted = call.data["zone"], call.data["periods"]
     key = "temperature" if zone == 1 else "on"
     times = [step["time"] for step in wanted]
-    settings = coordinator.settings
     if (
         len(wanted) != len(current)
         or times != sorted(set(times))
@@ -65,16 +84,25 @@ def _day(call: ServiceCall, coordinator: HiThermostatCoordinator, current: list[
             translation_key="bad_periods",
             translation_placeholders={"count": str(len(current)), "key": key},
         )
+    if any(not s["enabled"] and not _can_skip(day, i) for i, s in enumerate(wanted)):
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="cannot_skip")
     return [
-        replace(
-            old,
-            hour=new["time"].hour,
-            minute=new["time"].minute,
-            value=round(new[key] * 2) * 5 if zone == 1 else int(new[key]),
-            skipped=False,
+        Period(
+            hour=step["time"].hour,
+            minute=step["time"].minute,
+            value=round(step[key] * 2) * 5 if zone == 1 else int(step[key]),
+            skipped=not step["enabled"],
         )
-        for old, new in zip(current, wanted, strict=True)
+        for step in wanted
     ]
+
+
+def _check_layout(settings: Settings, days: set[str]) -> None:
+    """In the 5+2 layout, weekdays belong together and so does the weekend."""
+    if not settings.seven_day and any(
+        days & group and not group <= days for group in (WEEKDAYS, WEEKEND)
+    ):
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="five_two")
 
 
 @callback
@@ -84,22 +112,29 @@ def async_setup_services(hass: HomeAssistant) -> None:
     async def get_schedule(call: ServiceCall) -> dict[str, Any]:
         coordinator, zone = _coordinator(hass, call), call.data["zone"]
         week = await coordinator.async_command(zone, Session.schedule)
+        settings = coordinator.settings
         return {
-            name: [_describe(zone, step) for step in day if not step.skipped]
-            for name, day in zip(WEEK, week, strict=True)
+            "layout": "seven_day" if settings.seven_day else "five_two",
+            "minimum": settings.minimum,
+            "maximum": settings.maximum,
+            "days": {
+                name: _describe(zone, name, day) for name, day in zip(WEEK, week, strict=True)
+            },
         }
 
     async def set_schedule(call: ServiceCall) -> None:
         coordinator = _coordinator(hass, call)
+        settings = coordinator.settings
+        _check_layout(settings, set(call.data["days"]))
 
         async def action(session: Session) -> None:
             week = await session.schedule()
             for name in call.data["days"]:
                 index = WEEK.index(name)
-                week[index] = _day(call, coordinator, week[index])
+                week[index] = _day(call, settings, name, week[index])
             await session.set_schedule(week)
 
-        await coordinator.async_command(call.data["zone"], action)
+        await coordinator.async_command(call.data["zone"], action, SCHEDULE_LIMIT)
 
     hass.services.async_register(
         DOMAIN,

@@ -7,12 +7,15 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN
 from .coordinator import HiThermostatCoordinator, HiThermostatEntry
+from .frontend import async_setup_card
 from .services import async_setup_services
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 PLATFORMS = [
     Platform.BINARY_SENSOR,
+    Platform.BUTTON,
     Platform.CLIMATE,
+    Platform.NUMBER,
     Platform.SELECT,
     Platform.SENSOR,
     Platform.SWITCH,
@@ -20,8 +23,9 @@ PLATFORMS = [
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Register the schedule actions."""
+    """Register the schedule actions and the schedule card."""
     async_setup_services(hass)
+    await async_setup_card(hass)
     return True
 
 

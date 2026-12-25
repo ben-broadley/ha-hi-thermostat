@@ -5,17 +5,25 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryError, HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .const import CLOCK_TOLERANCE_MINUTES, CONF_KEEP_CLOCK, DOMAIN, SCAN_INTERVAL
-from .protocol import Session, Settings, Status, ThermostatError, connect
+from .protocol import (
+    SESSION_LIMIT,
+    Session,
+    Setting,
+    Settings,
+    Status,
+    ThermostatError,
+    connect,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -27,6 +35,7 @@ class Data:
     """The latest status, plus the last status seen for each zone."""
 
     latest: Status
+    settings: Settings
     zones: dict[int, Status] = field(default_factory=dict)
 
 
@@ -39,7 +48,6 @@ class HiThermostatCoordinator(DataUpdateCoordinator[Data]):
     """
 
     config_entry: HiThermostatEntry
-    settings: Settings
 
     def __init__(self, hass: HomeAssistant, entry: HiThermostatEntry) -> None:
         """Set up polling."""
@@ -49,30 +57,27 @@ class HiThermostatCoordinator(DataUpdateCoordinator[Data]):
         self.host: str = entry.data[CONF_HOST]
         self._lock = asyncio.Lock()
 
-    async def _async_setup(self) -> None:
-        async with self._lock:
-            try:
-                async with connect(self.host) as session:
-                    settings = await session.settings()
-            except ThermostatError as err:
-                raise UpdateFailed(translation_domain=DOMAIN, translation_key="no_answer") from err
-        if settings.fahrenheit:
-            raise ConfigEntryError(translation_domain=DOMAIN, translation_key="fahrenheit")
-        self.settings = settings
+    @property
+    def settings(self) -> Settings:
+        """Return the thermostat's settings."""
+        return self.data.settings
 
     async def _async_update_data(self) -> Data:
         async with self._lock:
             try:
                 async with connect(self.host) as session:
+                    settings = await session.settings()
                     latest = await session.status()
                     await self._check_clock(session, latest)
                     zones = dict(self.data.zones) if self.data else {}
                     zones[latest.zone] = latest
-                    if len(zones) < self.settings.zones:
+                    if len(zones) < settings.zones:
                         zones |= await self._other_zone(session, latest)
-                    return Data(latest, zones)
             except ThermostatError as err:
                 raise UpdateFailed(translation_domain=DOMAIN, translation_key="no_answer") from err
+        if settings.fahrenheit:
+            raise UpdateFailed(translation_domain=DOMAIN, translation_key="fahrenheit")
+        return Data(latest, settings, zones)
 
     async def _other_zone(self, session: Session, shown: Status) -> dict[int, Status]:
         other = 3 - shown.zone
@@ -95,11 +100,16 @@ class HiThermostatCoordinator(DataUpdateCoordinator[Data]):
             _LOGGER.info("Correcting the clock of %s", self.name)
             await session.set_clock(now)
 
-    async def async_command[T](self, zone: int, action: Callable[[Session], Awaitable[T]]) -> T:
+    async def async_command[T](
+        self,
+        zone: int,
+        action: Callable[[Session], Awaitable[T]],
+        limit: float = SESSION_LIMIT,
+    ) -> T:
         """Run an action on one zone, put the wall panel back, and refresh."""
         async with self._lock:
             try:
-                async with connect(self.host) as session:
+                async with connect(self.host, limit=limit) as session:
                     before = await session.status()
                     switch = self.settings.zones > 1 and before.zone != zone
                     if switch:
@@ -116,5 +126,22 @@ class HiThermostatCoordinator(DataUpdateCoordinator[Data]):
                     translation_domain=DOMAIN, translation_key="command_failed"
                 ) from err
         zones = {**self.data.zones, zone: changed, latest.zone: latest}
-        self.async_set_updated_data(Data(latest, zones))
+        self.async_set_updated_data(Data(latest, self.settings, zones))
         return result
+
+    async def async_change_setting(self, setting: Setting, value: int) -> None:
+        """Change one setting of the thermostat."""
+        async with self._lock:
+            try:
+                async with connect(self.host) as session:
+                    settings = await session.change_setting(setting, value)
+            except ThermostatError as err:
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN, translation_key="command_failed"
+                ) from err
+        self.async_set_updated_data(replace(self.data, settings=settings))
+
+    async def async_set_clock(self) -> None:
+        """Set the thermostat's clock to Home Assistant's time."""
+        zone = self.data.latest.zone
+        await self.async_command(zone, lambda session: session.set_clock(dt_util.now()))

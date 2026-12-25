@@ -1,8 +1,10 @@
 {
   "domain": "hi_thermostat",
   "name": "Hi Thermostat",
+  "after_dependencies": ["frontend"],
   "codeowners": ["@ben-broadley"],
   "config_flow": true,
+  "dependencies": ["http"],
   "documentation": "https://github.com/ben-broadley/ha-hi-thermostat",
   "integration_type": "device",
   "iot_class": "local_polling",

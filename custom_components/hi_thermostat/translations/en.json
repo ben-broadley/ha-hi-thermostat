@@ -4,7 +4,10 @@
       "user": {
         "title": "Add a thermostat",
         "description": "It is controlled over your own network. No account is needed.",
-        "data": {"name": "Name", "host": "IP address"},
+        "data": {
+          "name": "Name",
+          "host": "IP address"
+        },
         "data_description": {
           "name": "For example, the room it heats.",
           "host": "Find it in your router, and give it a fixed address there."
@@ -12,8 +15,12 @@
       },
       "reconfigure": {
         "title": "Change the address",
-        "data": {"host": "IP address"},
-        "data_description": {"host": "The thermostat's new address."}
+        "data": {
+          "host": "IP address"
+        },
+        "data_description": {
+          "host": "The thermostat's new address."
+        }
       }
     },
     "error": {
@@ -29,7 +36,9 @@
   "options": {
     "step": {
       "init": {
-        "data": {"keep_clock": "Keep its clock right"},
+        "data": {
+          "keep_clock": "Keep its clock right"
+        },
         "data_description": {
           "keep_clock": "The phone app sets the clock to the phone's time zone, which shifts schedules while you travel. This sets it back."
         }
@@ -38,27 +47,132 @@
   },
   "entity": {
     "binary_sensor": {
-      "zone_1_output": {"name": "Zone 1 heating"},
-      "zone_2_output": {"name": "Zone 2 heating"}
+      "zone_1_output": {
+        "name": "Zone 1 heating"
+      },
+      "zone_2_output": {
+        "name": "Zone 2 heating"
+      }
     },
     "select": {
-      "zone_2_mode": {"name": "Zone 2 mode", "state": {"manual": "Manual", "schedule": "Schedule"}}
+      "zone_2_mode": {
+        "name": "Zone 2 mode",
+        "state": {
+          "manual": "Manual",
+          "schedule": "Schedule"
+        }
+      },
+      "sensor_used": {
+        "name": "Heats by",
+        "state": {
+          "air": "Air",
+          "air_and_floor": "Air and floor",
+          "floor": "Floor"
+        }
+      },
+      "temperature_shown": {
+        "name": "Temperature shown",
+        "state": {
+          "air": "Air",
+          "floor": "Floor"
+        }
+      },
+      "schedule_layout": {
+        "name": "Schedule layout",
+        "state": {
+          "five_two": "Weekdays and weekend",
+          "seven_day": "Every day separately"
+        }
+      }
     },
-    "sensor": {"floor_temperature": {"name": "Floor temperature"}},
-    "switch": {"zone_2": {"name": "Zone 2"}}
+    "sensor": {
+      "floor_temperature": {
+        "name": "Floor temperature"
+      }
+    },
+    "switch": {
+      "zone_2": {
+        "name": "Zone 2"
+      },
+      "frost_protection": {
+        "name": "Frost protection"
+      },
+      "key_lock": {
+        "name": "Key lock"
+      },
+      "key_sound": {
+        "name": "Key sound"
+      },
+      "preheat": {
+        "name": "Pre-heat"
+      }
+    },
+    "button": {
+      "set_clock": {
+        "name": "Set clock"
+      }
+    },
+    "number": {
+      "differential": {
+        "name": "Switching difference"
+      },
+      "air_calibration": {
+        "name": "Air sensor correction"
+      },
+      "floor_calibration": {
+        "name": "Floor sensor correction"
+      },
+      "floor_limit": {
+        "name": "Floor temperature limit"
+      },
+      "minimum": {
+        "name": "Lowest setting"
+      },
+      "maximum": {
+        "name": "Highest setting"
+      }
+    }
   },
   "exceptions": {
-    "bad_periods": {"message": "Give exactly {count} periods in time order, each with a time and \"{key}\" within the thermostat's limits."},
-    "command_failed": {"message": "The thermostat did not confirm the change. Check it before trying again."},
-    "fahrenheit": {"message": "Set the thermostat to Celsius. Fahrenheit is not supported yet."},
-    "no_answer": {"message": "The thermostat did not answer."},
-    "no_zone_2": {"message": "This thermostat only has one zone."},
-    "power_off": {"message": "Turn the thermostat on first. Both zones share its power, so zone 1 may heat too."},
-    "unknown_device": {"message": "Choose a Hi Thermostat device that is connected."}
+    "bad_periods": {
+      "message": "Give exactly {count} periods in time order, each with a time and \"{key}\" within the thermostat's limits."
+    },
+    "command_failed": {
+      "message": "The thermostat did not confirm the change. Check it before trying again."
+    },
+    "fahrenheit": {
+      "message": "Set the thermostat to Celsius. Fahrenheit is not supported yet."
+    },
+    "no_answer": {
+      "message": "The thermostat did not answer."
+    },
+    "no_zone_2": {
+      "message": "This thermostat only has one zone."
+    },
+    "power_off": {
+      "message": "Turn the thermostat on first. Both zones share its power, so zone 1 may heat too."
+    },
+    "unknown_device": {
+      "message": "Choose a Hi Thermostat device that is connected."
+    },
+    "cannot_skip": {
+      "message": "Only Leave and Return can be left out, and only on Saturday and Sunday."
+    },
+    "five_two": {
+      "message": "This thermostat keeps one schedule for Monday to Friday and one for the weekend. Change all of those days together, or set its schedule layout to every day separately."
+    }
   },
   "selector": {
     "days": {
-      "options": {"mon": "Monday", "tue": "Tuesday", "wed": "Wednesday", "thu": "Thursday", "fri": "Friday", "sat": "Saturday", "sun": "Sunday"}
+      "options": {
+        "mon": "Monday",
+        "tue": "Tuesday",
+        "wed": "Wednesday",
+        "thu": "Thursday",
+        "fri": "Friday",
+        "sat": "Saturday",
+        "sun": "Sunday"
+      }
     }
   },
   "services": {
@@ -66,18 +180,36 @@
       "name": "Get schedule",
       "description": "Reads a zone's weekly schedule from the thermostat.",
       "fields": {
-        "device_id": {"name": "Thermostat", "description": "The thermostat to read."},
-        "zone": {"name": "Zone", "description": "1 or 2."}
+        "device_id": {
+          "name": "Thermostat",
+          "description": "The thermostat to read."
+        },
+        "zone": {
+          "name": "Zone",
+          "description": "1 or 2."
+        }
       }
     },
     "set_schedule": {
       "name": "Set schedule",
       "description": "Changes chosen days of a zone's weekly schedule and checks that it was kept.",
       "fields": {
-        "device_id": {"name": "Thermostat", "description": "The thermostat to change."},
-        "zone": {"name": "Zone", "description": "1 or 2."},
-        "days": {"name": "Days", "description": "The days to change."},
-        "periods": {"name": "Periods", "description": "Each period's time, with a temperature for zone 1 or on for zone 2."}
+        "device_id": {
+          "name": "Thermostat",
+          "description": "The thermostat to change."
+        },
+        "zone": {
+          "name": "Zone",
+          "description": "1 or 2."
+        },
+        "days": {
+          "name": "Days",
+          "description": "The days to change."
+        },
+        "periods": {
+          "name": "Periods",
+          "description": "Each period's time, with a temperature for zone 1 or on for zone 2."
+        }
       }
     }
   }

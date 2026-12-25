@@ -1,15 +1,81 @@
 {
   "entity": {
     "binary_sensor": {
-      "zone_1_output": {"default": "mdi:heating-coil"},
-      "zone_2_output": {"default": "mdi:heating-coil"}
+      "zone_1_output": {
+        "default": "mdi:heating-coil"
+      },
+      "zone_2_output": {
+        "default": "mdi:heating-coil"
+      }
     },
-    "select": {"zone_2_mode": {"default": "mdi:calendar-clock"}},
-    "sensor": {"floor_temperature": {"default": "mdi:thermometer-lines"}},
-    "switch": {"zone_2": {"default": "mdi:radiator"}}
+    "select": {
+      "zone_2_mode": {
+        "default": "mdi:calendar-clock"
+      },
+      "sensor_used": {
+        "default": "mdi:home-thermometer-outline"
+      },
+      "temperature_shown": {
+        "default": "mdi:eye-outline"
+      },
+      "schedule_layout": {
+        "default": "mdi:calendar-week"
+      }
+    },
+    "sensor": {
+      "floor_temperature": {
+        "default": "mdi:thermometer-lines"
+      }
+    },
+    "switch": {
+      "zone_2": {
+        "default": "mdi:radiator"
+      },
+      "frost_protection": {
+        "default": "mdi:snowflake-thermometer"
+      },
+      "key_lock": {
+        "default": "mdi:lock-outline"
+      },
+      "key_sound": {
+        "default": "mdi:volume-high"
+      },
+      "preheat": {
+        "default": "mdi:radiator"
+      }
+    },
+    "button": {
+      "set_clock": {
+        "default": "mdi:clock-check-outline"
+      }
+    },
+    "number": {
+      "differential": {
+        "default": "mdi:arrow-expand-vertical"
+      },
+      "air_calibration": {
+        "default": "mdi:thermometer-plus"
+      },
+      "floor_calibration": {
+        "default": "mdi:thermometer-plus"
+      },
+      "floor_limit": {
+        "default": "mdi:thermometer-alert"
+      },
+      "minimum": {
+        "default": "mdi:thermometer-chevron-down"
+      },
+      "maximum": {
+        "default": "mdi:thermometer-chevron-up"
+      }
+    }
   },
   "services": {
-    "get_schedule": {"service": "mdi:calendar-search"},
-    "set_schedule": {"service": "mdi:calendar-edit"}
+    "get_schedule": {
+      "service": "mdi:calendar-search"
+    },
+    "set_schedule": {
+      "service": "mdi:calendar-edit"
+    }
   }
 }
