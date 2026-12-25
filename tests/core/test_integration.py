@@ -1,0 +1,201 @@
+"""The whole integration in a real Home Assistant core, against a pretend thermostat."""
+
+from datetime import datetime
+from unittest.mock import patch
+
+import pytest
+from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER, ConfigEntryState
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+import custom_components.hi_thermostat as integration
+from custom_components.hi_thermostat import config_flow, coordinator, protocol
+from custom_components.hi_thermostat.diagnostics import async_get_config_entry_diagnostics
+
+from ..fake import FakeThermostat
+
+DEVICE = protocol.Device("device-1", "02:00:00:00:00:01", "04020037")
+CLIMATE, SWITCH = "climate.bathroom", "switch.bathroom_zone_2"
+MODE = "select.bathroom_zone_2_mode"
+
+
+@pytest.fixture(autouse=True)
+def setup(hass, enable_custom_integrations, socket_enabled):
+    """Allow the integration and the local socket."""
+
+
+@pytest.fixture
+async def unit():
+    async with FakeThermostat() as fake:
+        real = protocol.connect
+        port = fake.port
+        with (
+            patch.object(coordinator, "connect", lambda host: real("127.0.0.1", port)),
+            patch.object(config_flow, "connect", lambda host: real("127.0.0.1", port)),
+            patch.object(config_flow, "identify", return_value=DEVICE),
+        ):
+            yield fake
+
+
+async def add(hass, **options):
+    entry = MockConfigEntry(
+        domain="hi_thermostat",
+        title="Bathroom",
+        unique_id="device-1",
+        data={"host": "192.0.2.1", "mac": DEVICE.mac, "firmware": DEVICE.firmware},
+        options=options,
+    )
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def act(hass, domain, service, entity, **data):
+    await hass.services.async_call(domain, service, {"entity_id": entity, **data}, blocking=True)
+
+
+async def test_two_zones(hass, unit):
+    entry = await add(hass)
+    state = hass.states.get(CLIMATE)
+    assert state.state == "off"
+    assert state.attributes["current_temperature"] == 26
+    assert state.attributes["temperature"] == 26
+    assert (state.attributes["min_temp"], state.attributes["max_temp"]) == (5, 40)
+    assert hass.states.get("sensor.bathroom_floor_temperature").state == "14.0"
+    assert unit.zone == 1  # put back after looking at zone 2
+
+    # Zone 2 must not start zone 1's heating
+    with pytest.raises(HomeAssistantError):
+        await act(hass, "switch", "turn_on", SWITCH)
+    assert unit.power == 0
+
+    await act(hass, "climate", "set_hvac_mode", CLIMATE, hvac_mode="heat")
+    await act(hass, "switch", "turn_on", SWITCH)
+    assert (unit.power, unit.value, unit.zone) == (1, {1: 260, 2: 1}, 1)
+    assert hass.states.get(SWITCH).state == "on"
+    assert hass.states.get("binary_sensor.bathroom_zone_2_heating").state == "on"
+    assert hass.states.get(CLIMATE).attributes["hvac_action"] == "heating"
+
+    await act(hass, "climate", "set_temperature", CLIMATE, temperature=22.5)
+    assert unit.value == {1: 225, 2: 1}
+    await act(hass, "select", "select_option", MODE, option="schedule")
+    assert unit.manual == {1: 1, 2: 0}
+    await act(hass, "climate", "set_hvac_mode", CLIMATE, hvac_mode="auto")
+    assert unit.manual == {1: 0, 2: 0} and hass.states.get(CLIMATE).state == "auto"
+
+    await act(hass, "switch", "turn_off", SWITCH)
+    await act(hass, "climate", "turn_off", CLIMATE)
+    assert unit.power == 0 and unit.value[2] == 0
+    assert hass.states.get(SWITCH).state == "off"
+
+    text = str(await async_get_config_entry_diagnostics(hass, entry))
+    assert "192.0.2.1" not in text and DEVICE.mac not in text and "device-1" not in text
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_panel_left_on_zone_2(hass, unit):
+    unit.zone, unit.power = 2, 1
+    await add(hass)
+    assert hass.states.get(CLIMATE).attributes["temperature"] == 26
+    await act(hass, "climate", "set_temperature", CLIMATE, temperature=20)
+    assert unit.value == {1: 200, 2: 0} and unit.zone == 2
+    assert hass.states.get(CLIMATE).attributes["temperature"] == 20
+
+
+async def test_one_zone(hass, unit):
+    unit.hardware = 1
+    await add(hass)
+    assert hass.states.get(CLIMATE) and not hass.states.get(SWITCH)
+    assert not any(command[0] == protocol.ZONE for command in unit.commands)
+
+
+async def test_refusal_and_silence(hass, unit):
+    entry = await add(hass)
+    unit.refuse = True
+    with pytest.raises(HomeAssistantError):
+        await act(hass, "climate", "turn_on", CLIMATE)
+    unit.refuse, unit.silent = False, True
+    with patch.object(protocol.asyncio, "timeout", lambda _, t=protocol.asyncio.timeout: t(0.2)):
+        await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(CLIMATE).state == "unavailable"
+    unit.silent = False
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(CLIMATE).state == "off"
+
+
+@pytest.mark.parametrize(
+    ("minutes", "keep", "corrected"), [(3, True, False), (60, True, True), (60, False, False)]
+)
+async def test_clock(hass, unit, minutes, keep, corrected):
+    now = datetime(2026, 12, 27, 0, minutes % 60, tzinfo=dt_util.DEFAULT_TIME_ZONE)
+    now = now.replace(hour=minutes // 60)
+    unit.clock = [0, 59, 23, 26, 6, 12, 26]  # Saturday night, so the week wraps
+    with patch.object(coordinator.dt_util, "now", return_value=now):
+        await add(hass, keep_clock=keep)
+    assert any(c[0] == protocol.CLOCK for c in unit.commands) is corrected
+
+
+async def test_schedule(hass, unit):
+    entry = await add(hass)
+    device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)[0].id
+
+    async def call(service, response=False, **data):
+        return await hass.services.async_call(
+            "hi_thermostat",
+            service,
+            {"device_id": device, **data},
+            blocking=True,
+            return_response=response,
+        )
+
+    week = await call("get_schedule", True, zone=2)
+    assert week["mon"][0] == {"time": "05:30", "on": True}
+    steps = [("06:00", True), ("07:00", False), ("18:00", True), ("20:00", False)]
+    periods = [{"time": time, "on": on} for time, on in steps]
+    await call("set_schedule", zone=2, days=["mon"], periods=periods)
+    week = await call("get_schedule", True, zone=2)
+    assert week["mon"] == periods and week["tue"][0]["time"] == "05:30"
+    assert (await call("get_schedule", True, zone=1))["mon"][0]["temperature"] == 23
+    assert unit.zone == 1
+
+    hot = [{"time": f"0{hour}:00", "temperature": 90} for hour in range(1, 5)]
+    for zone, bad in ((2, periods[:3]), (2, periods[::-1]), (1, periods), (1, hot)):
+        with pytest.raises(HomeAssistantError):
+            await call("set_schedule", zone=zone, days=["mon"], periods=bad)
+
+
+async def test_flows(hass, unit):
+    assert integration.DOMAIN == "hi_thermostat"
+    form = await hass.config_entries.flow.async_init(
+        "hi_thermostat", context={"source": SOURCE_USER}
+    )
+    answers = {"name": "Bathroom", "host": "192.0.2.1"}
+    with patch.object(config_flow, "identify", side_effect=protocol.ThermostatError):
+        form = await hass.config_entries.flow.async_configure(form["flow_id"], answers)
+    assert form["errors"] == {"base": "cannot_connect"}
+    done = await hass.config_entries.flow.async_configure(form["flow_id"], answers)
+    await hass.async_block_till_done()
+    assert done["type"] is FlowResultType.CREATE_ENTRY
+    entry = done["result"]
+    assert entry.state is ConfigEntryState.LOADED
+
+    flow = await hass.config_entries.flow.async_init(
+        "hi_thermostat", context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id}
+    )
+    other = protocol.Device("device-2", DEVICE.mac, "1")
+    with patch.object(config_flow, "identify", return_value=other):
+        done = await hass.config_entries.flow.async_configure(
+            flow["flow_id"], {"host": "192.0.2.9"}
+        )
+    assert done["reason"] == "different_thermostat"
+
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    await hass.config_entries.options.async_configure(form["flow_id"], {"keep_clock": False})
+    await hass.async_block_till_done()
+    assert entry.options == {"keep_clock": False} and entry.state is ConfigEntryState.LOADED

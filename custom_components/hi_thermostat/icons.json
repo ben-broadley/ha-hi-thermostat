@@ -1,0 +1,15 @@
+{
+  "entity": {
+    "binary_sensor": {
+      "zone_1_output": {"default": "mdi:heating-coil"},
+      "zone_2_output": {"default": "mdi:heating-coil"}
+    },
+    "select": {"zone_2_mode": {"default": "mdi:calendar-clock"}},
+    "sensor": {"floor_temperature": {"default": "mdi:thermometer-lines"}},
+    "switch": {"zone_2": {"default": "mdi:radiator"}}
+  },
+  "services": {
+    "get_schedule": {"service": "mdi:calendar-search"},
+    "set_schedule": {"service": "mdi:calendar-edit"}
+  }
+}
