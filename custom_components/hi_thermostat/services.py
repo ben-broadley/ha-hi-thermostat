@@ -5,12 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 import voluptuous as vol
+from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import ATTR_DEVICE_ID
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import ServiceValidationError, Unauthorized
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 
 from .const import DOMAIN
 from .coordinator import HiThermostatCoordinator
@@ -35,11 +37,30 @@ PERIOD = vol.Schema(
 )
 
 
-def _coordinator(hass: HomeAssistant, call: ServiceCall) -> HiThermostatCoordinator:
+async def _check_permission(
+    hass: HomeAssistant, call: ServiceCall, unique_id: str, policy: str
+) -> None:
+    """Ask of the caller what the thermostat's own actions ask.
+
+    Home Assistant checks this for entity actions only. A call with no user, such as from an
+    automation, is allowed.
+    """
+    if call.context.user_id is None:
+        return
+    user = await hass.auth.async_get_user(call.context.user_id)
+    entity_id = er.async_get(hass).async_get_entity_id("climate", DOMAIN, f"{unique_id}_climate")
+    if user is None or not user.permissions.check_entity(entity_id or "", policy):
+        raise Unauthorized(context=call.context, entity_id=entity_id, permission=policy)
+
+
+async def _coordinator(
+    hass: HomeAssistant, call: ServiceCall, policy: str
+) -> HiThermostatCoordinator:
     device = dr.async_get(hass).async_get(call.data[ATTR_DEVICE_ID])
     entry = hass.config_entries.async_get_entry(device.config_entry_id) if device else None
     if not entry or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key="unknown_device")
+    await _check_permission(hass, call, entry.unique_id, policy)
     coordinator: HiThermostatCoordinator = entry.runtime_data
     if call.data["zone"] > coordinator.settings.zones:
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_zone_2")
@@ -109,7 +130,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
     """Register both actions."""
 
     async def get_schedule(call: ServiceCall) -> dict[str, Any]:
-        coordinator, zone = _coordinator(hass, call), call.data["zone"]
+        coordinator = await _coordinator(hass, call, POLICY_READ)
+        zone = call.data["zone"]
         week = await coordinator.async_command(zone, Session.schedule)
         settings = coordinator.settings
         return {
@@ -122,7 +144,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         }
 
     async def set_schedule(call: ServiceCall) -> None:
-        coordinator = _coordinator(hass, call)
+        coordinator = await _coordinator(hass, call, POLICY_CONTROL)
         settings = coordinator.settings
         _check_layout(settings, set(call.data["days"]))
 
