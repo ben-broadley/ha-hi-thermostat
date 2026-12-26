@@ -4,12 +4,14 @@ from datetime import datetime
 from unittest.mock import patch
 
 import pytest
+from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_READ_ONLY, GROUP_ID_USER
 from homeassistant.config_entries import SOURCE_RECONFIGURE, SOURCE_USER, ConfigEntryState
+from homeassistant.core import Context
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers import device_registry as dr
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser
 
 import custom_components.hi_thermostat as integration
 from custom_components.hi_thermostat import config_flow, coordinator, protocol
@@ -189,6 +191,54 @@ async def test_schedule(hass, unit):
     for zone, wrong in bad:
         with pytest.raises(HomeAssistantError):
             await call("set_schedule", zone=zone, days=["mon"], periods=wrong)
+
+
+async def test_schedule_needs_the_callers_permission(hass, unit):
+    entry = await add(hass)
+    device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)[0].id
+    weekend = {
+        "days": ["sat", "sun"],
+        "periods": [{"time": f"0{hour}:00", "temperature": 20} for hour in range(1, 5)],
+    }
+
+    async def call(service, group=None, response=False, **data):
+        context = None
+        if group:
+            user = MockUser(groups=[await hass.auth.async_get_group(group)]).add_to_hass(hass)
+            context = Context(user_id=user.id)
+        return await hass.services.async_call(
+            "hi_thermostat",
+            service,
+            {"device_id": device, **data},
+            blocking=True,
+            return_response=response,
+            context=context,
+        )
+
+    with pytest.raises(Unauthorized):
+        await call("set_schedule", GROUP_ID_READ_ONLY, **weekend)
+    with pytest.raises(Unauthorized):  # a user who is gone
+        await hass.services.async_call(
+            "hi_thermostat",
+            "set_schedule",
+            {"device_id": device, **weekend},
+            blocking=True,
+            context=Context(user_id="nobody"),
+        )
+    assert (await call("get_schedule", GROUP_ID_READ_ONLY, True))["days"]
+    for group in (None, GROUP_ID_USER, GROUP_ID_ADMIN):  # no user is an automation
+        await call("set_schedule", group, **weekend)
+
+    stranger = MockUser().add_to_hass(hass)  # no groups: may not even look
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            "hi_thermostat",
+            "get_schedule",
+            {"device_id": device},
+            blocking=True,
+            return_response=True,
+            context=Context(user_id=stranger.id),
+        )
 
 
 async def test_settings(hass, unit):
